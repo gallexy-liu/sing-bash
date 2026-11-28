@@ -29,13 +29,15 @@ cd sing-bash
 sudo bash install-local.sh
 ```
 
-默认安装 Reality + Hysteria2，起始端口 8881，自动生成凭据与本地私钥，不注册 WARP，不开启公开 HTTP 订阅或 Argo。公网 IP 自动检测失败会停止并提示指定地址。NAT、端口映射或使用域名时应显式指定：
+默认安装 Reality + Hysteria2。终端里会分别询问每个协议的监听端口，回车接受提示的端口，端口不必连续。`sb -r` 新增协议时也会逐项询问，保留已有节点的端口。脚本自动生成凭据与本地私钥，不注册 WARP，不开启公开 HTTP 订阅或 Argo。
+
+不带终端的安装保持无人值守，默认从 8881 连续分配端口。在终端传入 `--START_PORT` 也会直接使用连续端口。公网 IP 自动检测失败会停止并提示指定地址。NAT、端口映射或使用域名时应显式指定：
 
 ```sh
 sudo bash install-local.sh --SERVER_IP proxy.example.com --START_PORT 40101
 ```
 
-也可运行 `sudo bash sing-box.sh` 使用原版交互菜单；`sudo bash sing-box.sh --install` 为无人值守安装。用 `--CHOOSE_PROTOCOLS bc` 选择 Reality + Hysteria2，其他协议仍沿用原菜单的字母编号；WS 等协议需要相应域名参数。`--ARGO true` 才安装 cloudflared。`--SUBSCRIBE true` 仍拒绝开启不安全的公开 HTTP 订阅。
+也可运行 `sudo bash sing-box.sh` 使用原版交互菜单，或通过 `sudo bash sing-box.sh --install` 进入与 `install-local.sh` 相同的首次安装流程。用 `--CHOOSE_PROTOCOLS bc` 选择 Reality + Hysteria2，其他协议仍沿用原菜单的字母编号；WS 等协议需要相应域名参数。`--ARGO true` 才安装 cloudflared。`--SUBSCRIBE true` 仍拒绝开启不安全的公开 HTTP 订阅。
 
 首次安装固定 sing-box **1.15.0-alpha.9**（原版生成器使用 1.15 配置字段），可选 cloudflared **2026.10.0**。不会查询 latest 或升级已有内核。支持的发布包架构为 amd64、arm64、armv7 及 Alpine musl 变体。
 

@@ -24,6 +24,8 @@ MAX_HOPPING_PORT=65535
 TLS_SERVER_DEFAULT=addons.mozilla.org
 PROTOCOL_LIST=("XTLS + reality" "hysteria2" "tuic" "ShadowTLS" "shadowsocks" "trojan" "vmess + ws" "vless + ws + tls" "H2 + reality" "gRPC + reality" "AnyTLS" "naive")
 NODE_TAG=("xtls-reality" "hysteria2" "tuic" "ShadowTLS" "shadowsocks" "trojan" "vmess-ws" "vless-ws-tls" "h2-reality" "grpc-reality" "anytls" "naive")
+NODE_PORT_VARS=(PORT_XTLS_REALITY PORT_HYSTERIA2 PORT_TUIC PORT_SHADOWTLS PORT_SHADOWSOCKS PORT_TROJAN PORT_VMESS_WS PORT_VLESS_WS PORT_H2_REALITY PORT_GRPC_REALITY PORT_ANYTLS PORT_NAIVE)
+PLANNED_NODE_PORTS=()
 CONSECUTIVE_PORTS=${#PROTOCOL_LIST[@]}
 CDN_DOMAIN=("skk.moe" "ip.sb" "time.is" "cfip.xxxxxxxx.tk" "bestcf.top" "cdn.2020111.xyz" "xn--b6gac.eu.org" "cf.090227.xyz")
 SUBSCRIBE_TEMPLATE="${SCRIPT_DIR}/templates"
@@ -449,6 +451,10 @@ E[189]="Enabled. ignore_client_bandwidth: true -> commands clients to use the BB
 C[189]="已启用。ignore_client_bandwidth: true —— 命令客户端使用 BBR 拥塞控制而非 Hysteria CC（未设置 up/down）。客户端订阅不再包含 up/down。"
 E[190]="Disabled. When up_mbps/down_mbps are set, clients are denied to use the BBR CC"
 C[190]="已关闭。当设置 up/down 时，禁止客户端使用 BBR 拥塞控制"
+E[191]="Listening port for ${PROTO} (Enter for ${DEFAULT_PORT}):"
+C[191]="请输入 ${PROTO} 的监听端口（回车使用 ${DEFAULT_PORT}）："
+E[192]="Port must be between ${MIN_PORT} and ${MAX_PORT}."
+C[192]="端口必须在 ${MIN_PORT} 到 ${MAX_PORT} 之间。"
 
 # 自定义字体彩色，read 函数
 warning() { echo -e "\033[31m\033[01m$*\033[0m"; }  # 红色
@@ -1085,7 +1091,8 @@ input_nginx_port() {
     fi
     PORT_NGINX=${PORT_NGINX:-"$PORT_NGINX_DEFAULT"}
     if [[ "$PORT_NGINX" =~ ^[1-9][0-9]{1,4}$ && "$PORT_NGINX" -ge "$MIN_PORT" && "$PORT_NGINX" -le "$MAX_PORT" ]]; then
-      is_port_in_use "$PORT_NGINX" && warning "\n $(text 44) \n" || break
+      node_port_available "$PORT_NGINX" && break
+      warning "\n $(text 44) \n"
     fi
   done
 }
@@ -2718,15 +2725,8 @@ sing-box_variables() {
   # 协议已确定，按实际选择重新计算总步骤数
   calc_install_steps
 
-  # 显示选择协议及其次序，输入开始端口号
-  if [ -z "$START_PORT" ]; then
-    (( STEP_NUM++ )) || true
-    hint "\n $(text 60) "
-    for w in "${!INSTALL_PROTOCOLS[@]}"; do
-      [ "$w" -ge 9 ] && hint " $(( w+1 )). ${PROTOCOL_LIST[$(($(asc ${INSTALL_PROTOCOLS[w]}) - 98))]} " || hint " $(( w+1 )) . ${PROTOCOL_LIST[$(($(asc ${INSTALL_PROTOCOLS[w]}) - 98))]} "
-    done
-    input_start_port ${#INSTALL_PROTOCOLS[@]}
-  fi
+  (( STEP_NUM++ )) || true
+  assign_install_node_ports
 
   # 输出模式选择，输入用于订阅的 Nginx 服务端口号， 后台根据选择安装依赖
   if [[ "$IS_SUB" = 'is_sub' || "$IS_ARGO" = 'is_argo' ]]; then
@@ -3741,6 +3741,60 @@ is_port_in_use() {
   ss -nltup 2>/dev/null | grep -qE "([[:space:]]|^)[^[:space:]]*:${_PORT}([[:space:]]|$)"
 }
 
+valid_node_port() {
+  [[ "$1" =~ ^[1-9][0-9]{2,4}$ ]] && [ "$1" -ge "$MIN_PORT" ] && [ "$1" -le "$MAX_PORT" ]
+}
+
+node_port_available() {
+  local port=$1
+  [[ " ${PLANNED_NODE_PORTS[*]} " != *" $port "* ]] && ! is_port_in_use "$port"
+}
+
+read_node_port() {
+  local PROTO=$1 DEFAULT_PORT=$2 PORT attempt
+  if ! valid_node_port "$DEFAULT_PORT" || [ "$DEFAULT_PORT" = "${PORT_NGINX%;}" ] || ! node_port_available "$DEFAULT_PORT"; then
+    DEFAULT_PORT=$(find_free_port) || return 1
+  fi
+  for ((attempt=0; attempt<5; attempt++)); do
+    reading " ${TOTAL_STEPS:+(${STEP_NUM}/${TOTAL_STEPS}) }$(text 191) " PORT || return 1
+    PORT=${PORT:-$DEFAULT_PORT}
+    if ! valid_node_port "$PORT"; then
+      warning " $(text 192) " >&2
+    elif [ "$PORT" = "${PORT_NGINX%;}" ] || ! node_port_available "$PORT"; then
+      warning " $(text 166) " >&2
+    else
+      printf '%s\n' "$PORT"
+      return 0
+    fi
+  done
+  return 1
+}
+
+assign_install_node_ports() {
+  local start=${START_PORT:-$START_PORT_DEFAULT} prompt=false i index PORT
+  if [ -z "$START_PORT" ] && { [ -t 0 ] || [ "$PROMPT_NODE_PORTS" = true ] ||
+    [[ "$NONINTERACTIVE_INSTALL" != noninteractive_install && "$IS_FAST_INSTALL" != is_fast_install ]]; }; then
+    prompt=true
+  fi
+  if [ "$prompt" = false ]; then
+    valid_node_port "$start" && valid_node_port "$((start + ${#INSTALL_PROTOCOLS[@]} - 1))" ||
+      error '起始端口及连续分配的端口必须在允许范围内。'
+  fi
+
+  PLANNED_NODE_PORTS=()
+  for i in "${!INSTALL_PROTOCOLS[@]}"; do
+    index=$(( $(asc "${INSTALL_PROTOCOLS[i]}") - 98 ))
+    PORT=$((start + i))
+    if [ "$prompt" = true ]; then
+      PORT=$(read_node_port "${PROTOCOL_LIST[index]}" "$PORT") || error '未取得有效的监听端口，安装已取消。'
+    elif [ "$PORT" = "${PORT_NGINX%;}" ] || ! node_port_available "$PORT"; then
+      error "端口 $PORT 已被占用或预留；请使用 --START_PORT 指定空闲端口。"
+    fi
+    PLANNED_NODE_PORTS+=("$PORT")
+    printf -v "${NODE_PORT_VARS[index]}" '%s' "$PORT"
+  done
+}
+
 # 校验服务器地址：IPv4 / IPv6 / 域名（域名须含至少一个点，NAT 场景可用 DDNS 域名）
 is_valid_server_addr() {
   local _ADDR="$1"
@@ -3761,7 +3815,7 @@ find_free_port() {
     CAND+=("$((MIN_PORT + ((RANDOM * 2) + (RANDOM % 2)) % SPAN))")
   done
   for PORT in "${CAND[@]}"; do
-    if ! is_port_in_use "$PORT"; then
+    if [ "$PORT" != "${PORT_NGINX%;}" ] && node_port_available "$PORT"; then
       echo "$PORT"; return 0
     fi
   done
@@ -3771,7 +3825,7 @@ find_free_port() {
 # 在脚本限制的端口范围内随机找一个未被占用的空闲端口，供 clash_api 监听（复用 find_free_port）。
 find_free_api_port() {
   local PORT
-  PORT=$(find_free_port) || PORT=10000   # 探测失败则回退默认值
+  PORT=$(find_free_port) || return 1
   echo "$PORT"
 }
 
@@ -3929,7 +3983,7 @@ EOF
   # inbound/outbound tag（clash_api 默认统计所有流量）。
   # 新装场景（generate_sing_box_base_conf 由 sing-box_json 首次调用）inbound 尚未生成
   # 也不影响 clash_api 注入，此处统一直接写入。
-  CLASH_API_PORT=$(find_free_api_port)
+  CLASH_API_PORT=$(find_free_api_port) || error '没有找到可用的本地统计端口。'
   cat > ${WORK_DIR}/conf/04_experimental.json << EOF
 {
     "experimental": {
@@ -4065,7 +4119,6 @@ sing-box_json() {
   # 第1个协议为 b  (a为全部)，生成 XTLS + Reality 配置
   CHECK_PROTOCOLS=b
   if [[ "${INSTALL_PROTOCOLS[@]}" =~ "$CHECK_PROTOCOLS" ]]; then
-    [ -z "$PORT_XTLS_REALITY" ] && PORT_XTLS_REALITY=$(( START_PORT+$(awk -v target=$CHECK_PROTOCOLS '{ for(i=1; i<=NF; i++) if($i == target) { print i-1; break } }' <<< "${INSTALL_PROTOCOLS[*]}") ))
     NODE_NAME[11]=${NODE_NAME[11]:-"$NODE_NAME_CONFIRM"} && UUID[11]=${UUID[11]:-"$UUID_CONFIRM"} && REALITY_PRIVATE[11]=${REALITY_PRIVATE[11]:-"$REALITY_PRIVATE"} && REALITY_PUBLIC[11]=${REALITY_PUBLIC[11]:-"$REALITY_PUBLIC"} &&
     cat > ${WORK_DIR}/conf/11_${NODE_TAG[0]}_inbounds.json << EOF
 //  "public_key":"${REALITY_PUBLIC[11]}"
@@ -4115,7 +4168,6 @@ EOF
   # 生成 Hysteria2 配置
   CHECK_PROTOCOLS=$(asc "$CHECK_PROTOCOLS" ++)
   if [[ "${INSTALL_PROTOCOLS[@]}" =~ "$CHECK_PROTOCOLS" ]]; then
-    [ -z "$PORT_HYSTERIA2" ] && PORT_HYSTERIA2=$[START_PORT+$(awk -v target=$CHECK_PROTOCOLS '{ for(i=1; i<=NF; i++) if($i == target) { print i-1; break } }' <<< "${INSTALL_PROTOCOLS[*]}")]
     [ "$IS_HOPPING" = 'is_hopping' ] && add_port_hopping_nat $PORT_HOPPING_START $PORT_HOPPING_END $PORT_HYSTERIA2
     NODE_NAME[12]=${NODE_NAME[12]:-"$NODE_NAME_CONFIRM"} && UUID[12]=${UUID[12]:-"$UUID_CONFIRM"}
     HY2_REALM_ID="${HY2_REALM_ID:-${UUID[12]}}"
@@ -4175,7 +4227,6 @@ EOF
   # 生成 Tuic V5 配置
   CHECK_PROTOCOLS=$(asc "$CHECK_PROTOCOLS" ++)
   if [[ "${INSTALL_PROTOCOLS[@]}" =~ "$CHECK_PROTOCOLS" ]]; then
-    [ -z "$PORT_TUIC" ] && PORT_TUIC=$[START_PORT+$(awk -v target=$CHECK_PROTOCOLS '{ for(i=1; i<=NF; i++) if($i == target) { print i-1; break } }' <<< "${INSTALL_PROTOCOLS[*]}")]
     NODE_NAME[13]=${NODE_NAME[13]:-"$NODE_NAME_CONFIRM"} && UUID[13]=${UUID[13]:-"$UUID_CONFIRM"} && TUIC_PASSWORD=${TUIC_PASSWORD:-"$UUID_CONFIRM"} && TUIC_CONGESTION_CONTROL=${TUIC_CONGESTION_CONTROL:-"bbr"}
     cat > ${WORK_DIR}/conf/13_${NODE_TAG[2]}_inbounds.json << EOF
 {
@@ -4210,7 +4261,6 @@ EOF
   # 生成 ShadowTLS V5 配置
   CHECK_PROTOCOLS=$(asc "$CHECK_PROTOCOLS" ++)
   if [[ "${INSTALL_PROTOCOLS[@]}" =~ "$CHECK_PROTOCOLS" ]]; then
-    [ -z "$PORT_SHADOWTLS" ] && PORT_SHADOWTLS=$[START_PORT+$(awk -v target=$CHECK_PROTOCOLS '{ for(i=1; i<=NF; i++) if($i == target) { print i-1; break } }' <<< "${INSTALL_PROTOCOLS[*]}")]
     NODE_NAME[14]=${NODE_NAME[14]:-"$NODE_NAME_CONFIRM"} && UUID[14]=${UUID[14]:-"$UUID_CONFIRM"} && SHADOWTLS_PASSWORD=${SHADOWTLS_PASSWORD:-"$SIP022_PASSWORD"} && SHADOWTLS_METHOD=${SHADOWTLS_METHOD:-"2022-blake3-aes-128-gcm"}
 
     cat > ${WORK_DIR}/conf/14_${NODE_TAG[3]}_inbounds.json << EOF
@@ -4259,7 +4309,6 @@ EOF
   # 生成 Shadowsocks 配置
   CHECK_PROTOCOLS=$(asc "$CHECK_PROTOCOLS" ++)
   if [[ "${INSTALL_PROTOCOLS[@]}" =~ "$CHECK_PROTOCOLS" ]]; then
-    [ -z "$PORT_SHADOWSOCKS" ] && PORT_SHADOWSOCKS=$[START_PORT+$(awk -v target=$CHECK_PROTOCOLS '{ for(i=1; i<=NF; i++) if($i == target) { print i-1; break } }' <<< "${INSTALL_PROTOCOLS[*]}")]
     NODE_NAME[15]=${NODE_NAME[15]:-"$NODE_NAME_CONFIRM"} && SHADOWSOCKS_PASSWORD=${SHADOWSOCKS_PASSWORD:-"$SIP022_PASSWORD"} && SHADOWSOCKS_METHOD=${SHADOWSOCKS_METHOD:-"2022-blake3-aes-128-gcm"}
     cat > ${WORK_DIR}/conf/15_${NODE_TAG[4]}_inbounds.json << EOF
 {
@@ -4289,7 +4338,6 @@ EOF
   # 生成 Trojan 配置
   CHECK_PROTOCOLS=$(asc "$CHECK_PROTOCOLS" ++)
   if [[ "${INSTALL_PROTOCOLS[@]}" =~ "$CHECK_PROTOCOLS" ]]; then
-    [ -z "$PORT_TROJAN" ] && PORT_TROJAN=$[START_PORT+$(awk -v target=$CHECK_PROTOCOLS '{ for(i=1; i<=NF; i++) if($i == target) { print i-1; break } }' <<< "${INSTALL_PROTOCOLS[*]}")]
     NODE_NAME[16]=${NODE_NAME[16]:-"$NODE_NAME_CONFIRM"} && TROJAN_PASSWORD=${TROJAN_PASSWORD:-"$UUID_CONFIRM"}
     cat > ${WORK_DIR}/conf/16_${NODE_TAG[5]}_inbounds.json << EOF
 {
@@ -4327,7 +4375,6 @@ EOF
   # 生成 vmess + ws 配置
   CHECK_PROTOCOLS=$(asc "$CHECK_PROTOCOLS" ++)
   if [[ "${INSTALL_PROTOCOLS[@]}" =~ "$CHECK_PROTOCOLS" ]]; then
-    [ -z "$PORT_VMESS_WS" ] && PORT_VMESS_WS=$[START_PORT+$(awk -v target=$CHECK_PROTOCOLS '{ for(i=1; i<=NF; i++) if($i == target) { print i-1; break } }' <<< "${INSTALL_PROTOCOLS[*]}")]
     NODE_NAME[17]=${NODE_NAME[17]:-"$NODE_NAME_CONFIRM"} && UUID[17]=${UUID[17]:-"$UUID_CONFIRM"} && WS_SERVER_IP[17]=${WS_SERVER_IP[17]:-"$SERVER_IP"} && CDN[17]=${CDN[17]:-"$CDN"} && CDN_PORT[17]=${CDN_PORT[17]:-${CDN_PORT:-80}} && VMESS_WS_PATH=${VMESS_WS_PATH:-"${UUID[17]}-vmess"}
     cat > ${WORK_DIR}/conf/17_${NODE_TAG[6]}_inbounds.json << EOF
 //  "WS_SERVER_IP_SHOW": "${WS_SERVER_IP[17]}"
@@ -4373,7 +4420,6 @@ EOF
   # 生成 vless + ws + tls 配置
   CHECK_PROTOCOLS=$(asc "$CHECK_PROTOCOLS" ++)
   if [[ "${INSTALL_PROTOCOLS[@]}" =~ "$CHECK_PROTOCOLS" ]]; then
-    [ -z "$PORT_VLESS_WS" ] && PORT_VLESS_WS=$[START_PORT+$(awk -v target=$CHECK_PROTOCOLS '{ for(i=1; i<=NF; i++) if($i == target) { print i-1; break } }' <<< "${INSTALL_PROTOCOLS[*]}")]
     NODE_NAME[18]=${NODE_NAME[18]:-"$NODE_NAME_CONFIRM"} && UUID[18]=${UUID[18]:-"$UUID_CONFIRM"} && WS_SERVER_IP[18]=${WS_SERVER_IP[18]:-"$SERVER_IP"} && CDN[18]=${CDN[18]:-"$CDN"} && CDN_PORT[18]=${CDN_PORT[18]:-${CDN_PORT:-443}} && VLESS_WS_PATH=${VLESS_WS_PATH:-"${UUID[18]}-vless"}
     cat > ${WORK_DIR}/conf/18_${NODE_TAG[7]}_inbounds.json << EOF
 //  "WS_SERVER_IP_SHOW": "${WS_SERVER_IP[18]}"
@@ -4426,7 +4472,6 @@ EOF
   # 生成 H2 + Reality 配置
   CHECK_PROTOCOLS=$(asc "$CHECK_PROTOCOLS" ++)
   if [[ "${INSTALL_PROTOCOLS[@]}" =~ "$CHECK_PROTOCOLS" ]]; then
-    [ -z "$PORT_H2_REALITY" ] && PORT_H2_REALITY=$[START_PORT+$(awk -v target=$CHECK_PROTOCOLS '{ for(i=1; i<=NF; i++) if($i == target) { print i-1; break } }' <<< "${INSTALL_PROTOCOLS[*]}")]
     NODE_NAME[19]=${NODE_NAME[19]:-"$NODE_NAME_CONFIRM"} && UUID[19]=${UUID[19]:-"$UUID_CONFIRM"} && REALITY_PRIVATE[19]=${REALITY_PRIVATE[19]:-"$REALITY_PRIVATE"} && REALITY_PUBLIC[19]=${REALITY_PUBLIC[19]:-"$REALITY_PUBLIC"}
     cat > ${WORK_DIR}/conf/19_${NODE_TAG[8]}_inbounds.json << EOF
 //  "public_key":"${REALITY_PUBLIC[19]}"
@@ -4478,7 +4523,6 @@ EOF
   # 生成 gRPC + Reality 配置
   CHECK_PROTOCOLS=$(asc "$CHECK_PROTOCOLS" ++)
   if [[ "${INSTALL_PROTOCOLS[@]}" =~ "$CHECK_PROTOCOLS" ]]; then
-    [ -z "$PORT_GRPC_REALITY" ] && PORT_GRPC_REALITY=$[START_PORT+$(awk -v target=$CHECK_PROTOCOLS '{ for(i=1; i<=NF; i++) if($i == target) { print i-1; break } }' <<< "${INSTALL_PROTOCOLS[*]}")]
     NODE_NAME[20]=${NODE_NAME[20]:-"$NODE_NAME_CONFIRM"} && UUID[20]=${UUID[20]:-"$UUID_CONFIRM"} && REALITY_PRIVATE[20]=${REALITY_PRIVATE[20]:-"$REALITY_PRIVATE"} && REALITY_PUBLIC[20]=${REALITY_PUBLIC[20]:-"$REALITY_PUBLIC"}
     cat > ${WORK_DIR}/conf/20_${NODE_TAG[9]}_inbounds.json << EOF
 //  "public_key":"${REALITY_PUBLIC[20]}"
@@ -4531,7 +4575,6 @@ EOF
   # 生成 anytls 配置
   CHECK_PROTOCOLS=$(asc "$CHECK_PROTOCOLS" ++)
   if [[ "${INSTALL_PROTOCOLS[@]}" =~ "$CHECK_PROTOCOLS" ]]; then
-    [ -z "$PORT_ANYTLS" ] && PORT_ANYTLS=$[START_PORT+$(awk -v target=$CHECK_PROTOCOLS '{ for(i=1; i<=NF; i++) if($i == target) { print i-1; break } }' <<< "${INSTALL_PROTOCOLS[*]}")]
     NODE_NAME[21]=${NODE_NAME[21]:-"$NODE_NAME_CONFIRM"} && UUID[21]=${UUID[21]:-"$UUID_CONFIRM"}
 
     cat > ${WORK_DIR}/conf/21_${NODE_TAG[10]}_inbounds.json << EOF
@@ -4562,7 +4605,6 @@ EOF
   # 生成 naive 配置
   CHECK_PROTOCOLS=$(asc "$CHECK_PROTOCOLS" ++)
   if [[ "${INSTALL_PROTOCOLS[@]}" =~ "$CHECK_PROTOCOLS" ]]; then
-    [ -z "$PORT_NAIVE" ] && PORT_NAIVE=$[START_PORT+$(awk -v target=$CHECK_PROTOCOLS '{ for(i=1; i<=NF; i++) if($i == target) { print i-1; break } }' <<< "${INSTALL_PROTOCOLS[*]}")]
     NODE_NAME[22]=${NODE_NAME[22]:-"$NODE_NAME_CONFIRM"} && UUID[22]=${UUID[22]:-"$UUID_CONFIRM"}
 
     cat > ${WORK_DIR}/conf/22_${NODE_TAG[11]}_inbounds.json << EOF
@@ -4890,11 +4932,6 @@ install_sing-box() {
   detect_install_address
   prepare_install_binaries
   sing-box_variables
-  [[ "$START_PORT" =~ ^[0-9]{1,5}$ ]] && [ "$START_PORT" -ge "$MIN_PORT" ] &&
-    [ "$START_PORT" -le "$MAX_PORT" ] || error '开始端口不在允许范围内'
-  for ((INSTALL_PORT=START_PORT; INSTALL_PORT<START_PORT+${#INSTALL_PROTOCOLS[@]}; INSTALL_PORT++)); do
-    is_port_in_use "$INSTALL_PORT" && error "端口 $INSTALL_PORT 已被占用；请使用 --START_PORT 指定空闲端口。"
-  done
   if [ -n "$PORT_NGINX" ] && ! command -v nginx >/dev/null 2>&1; then
     info "\n $(text 7) nginx \n"
     install_system_packages nginx || error 'nginx 安装失败'
@@ -5814,28 +5851,33 @@ change_protocols() {
     done
   done
 
-  # 如有需要，删除 hysteria2 跳跃端口，待后面添加回来
-  [ "$IS_HOPPING" = 'is_hopping' ] && del_port_hopping_nat
-
-  # 删除不需要的协议配置文件
-  [ "${#REMOVE_FILE[@]}" -gt 0 ] && for t in "${REMOVE_FILE[@]}"; do
-    rm -f ${WORK_DIR}/conf/*${t}
-  done
-
   # 寻找已存在协议中原有的端口号
   for p in "${KEEP_PROTOCOLS[@]}"; do
     for u in "${!PROTOCOL_LIST[@]}"; do
-      [ "$p" = "${PROTOCOL_LIST[u]}" ] && KEEP_PORTS+=("$(awk -F '[:,]' '/listen_port/{print $2}' ${WORK_DIR}/conf/*${NODE_TAG[u]}_inbounds.json)")
+      [ "$p" = "${PROTOCOL_LIST[u]}" ] && KEEP_PORTS+=("$(awk -F '[:,]' '/"listen_port"[[:space:]]*:/{gsub(/[[:space:]]/, "", $2); print $2; exit}' "${WORK_DIR}"/conf/*"${NODE_TAG[u]}_inbounds.json")")
     done
   done
 
-  # 根据全部协议，找到空余的端口号
-  for q in "${!REINSTALL_PROTOCOLS[@]}"; do
-    [[ ! ${KEEP_PORTS[@]} =~ $[START_PORT + q] ]] && ADD_PORTS+=($[START_PORT + q])
+  # 在修改配置或跳跃规则前收集全部新增端口，旧节点即便已停止也保留其端口。
+  mapfile -t PLANNED_NODE_PORTS < <(awk 'NF {print $1}' <<< "$EXISTED_PORTS")
+  local new_proto new_port
+  local -a ADD_PORTS=()
+  for new_proto in "${ADD_PROTOCOLS[@]}"; do
+    new_port=$(read_node_port "$new_proto" "$((START_PORT_DEFAULT + ${#ADD_PORTS[@]}))") ||
+      error '未取得有效的监听端口，取消新增节点。'
+    ADD_PORTS+=("$new_port")
+    PLANNED_NODE_PORTS+=("$new_port")
   done
 
   # 所有协议的端口号
-  REINSTALL_PORTS=(${KEEP_PORTS[@]} ${ADD_PORTS[@]})
+  REINSTALL_PORTS=("${KEEP_PORTS[@]}" "${ADD_PORTS[@]}")
+
+  # 如有需要，删除 hysteria2 跳跃端口，待后面添加回来
+  [ "$IS_HOPPING" = 'is_hopping' ] && del_port_hopping_nat
+
+  for t in "${REMOVE_FILE[@]}"; do
+    rm -f "${WORK_DIR}"/conf/*"${t}"
+  done
 
   CHECK_PROTOCOLS=b
   # 获取 Reality 端口
@@ -6186,7 +6228,7 @@ menu_setting() {
     OPTION[8]="8.  远程脚本入口（已停用）"
     OPTION[9]="9.  远程脚本入口（已停用）"
 
-    ACTION[1]() { IS_FAST_INSTALL='is_fast_install'; CHOOSE_PROTOCOLS=${CHOOSE_PROTOCOLS:-'bc'}; START_PORT=${START_PORT:-"$START_PORT_DEFAULT"}; CDN=${CDN:-"${CDN_DOMAIN[0]}"}; IS_SUB='no_sub'; IS_ARGO='no_argo'; install_sing-box; export_list install; create_shortcut; exit; }
+    ACTION[1]() { IS_FAST_INSTALL='is_fast_install'; CHOOSE_PROTOCOLS=${CHOOSE_PROTOCOLS:-'bc'}; CDN=${CDN:-"${CDN_DOMAIN[0]}"}; IS_SUB='no_sub'; IS_ARGO='no_argo'; install_sing-box; export_list install; create_shortcut; exit; }
     ACTION[2]() { IS_SUB=is_sub; IS_ARGO=is_argo; install_sing-box; export_list install; create_shortcut; exit; }
     ACTION[3]() { IS_SUB=no_sub; IS_ARGO=is_argo; install_sing-box; export_list install; create_shortcut; exit; }
     ACTION[4]() { IS_SUB=is_sub; IS_ARGO=no_argo; install_sing-box; export_list install; create_shortcut; exit; }
@@ -6256,7 +6298,8 @@ case "${1-}" in
   --version) set -- -v ;;
   --help|-h)
     printf '%s\n' 'sb: 原版 Bash 菜单（本地加固）' \
-      '  --install     全自动首次安装（默认 Reality + Hysteria2）' \
+      '  --install     首次安装（默认 Reality + Hysteria2，终端中逐项询问端口）' \
+      '  --START_PORT  无需询问，按协议顺序使用连续端口' \
       '  -n / --export  导出节点（输出含凭据，仅限 root）' \
       '  -d            原版配置编辑菜单' \
       '  -r            原版协议增删菜单' \
@@ -6441,7 +6484,6 @@ check_install
 if [ "$NONINTERACTIVE_INSTALL" = 'noninteractive_install' ]; then
   # 预设默认值，允许只传 --CHOOSE_PROTOCOLS 进行最小无交互安装。
   CHOOSE_PROTOCOLS=${CHOOSE_PROTOCOLS:-'bc'}
-  START_PORT=${START_PORT:-"$START_PORT_DEFAULT"}
   CDN=${CDN:-"${CDN_DOMAIN[0]}"}
   IS_SUB=${IS_SUB:-'no_sub'}
   IS_ARGO=${IS_ARGO:-'no_argo'}

@@ -35,7 +35,9 @@ jobs:
       - name: Real installation and missing-jq repair
         run: sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash tests/github-install.sh
       - name: Config generation regression
-        run: sudo bash tests/fresh-config.sh
+        run: |
+          sudo bash tests/fresh-config.sh
+          sudo bash tests/fresh-config.sh --ports
       - name: Offline export regression
         run: sudo bash test-local.sh
       - name: Stop test service

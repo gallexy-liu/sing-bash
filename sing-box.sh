@@ -73,8 +73,8 @@ E[0]="Language:\n 1. English (default) \n 2. 简体中文"
 C[0]="${E[0]}"
 E[1]="Local Bash hardening: remote code, key upload and telemetry removed"
 C[1]="本地 Bash 加固：已移除在线代码、私钥上传和统计上报"
-E[2]="Downloading Sing-box. Please wait a seconds ..."
-C[2]="下载 Sing-box 中，请稍等 ..."
+E[2]="Generating sing-box configuration and local TLS certificates..."
+C[2]="正在生成 sing-box 配置和本地 TLS 证书…"
 E[3]="Input errors up to 5 times.The script is aborted."
 C[3]="输入错误达5次,脚本退出"
 E[4]="UUID should be 36 characters, please re-enter (\${UUID_ERROR_TIME} times remaining):"
@@ -451,10 +451,10 @@ E[189]="Enabled. ignore_client_bandwidth: true -> commands clients to use the BB
 C[189]="已启用。ignore_client_bandwidth: true —— 命令客户端使用 BBR 拥塞控制而非 Hysteria CC（未设置 up/down）。客户端订阅不再包含 up/down。"
 E[190]="Disabled. When up_mbps/down_mbps are set, clients are denied to use the BBR CC"
 C[190]="已关闭。当设置 up/down 时，禁止客户端使用 BBR 拥塞控制"
-E[191]="Listening port for ${PROTO} (Enter for ${DEFAULT_PORT}):"
-C[191]="请输入 ${PROTO} 的监听端口（回车使用 ${DEFAULT_PORT}）："
-E[192]="Port must be between ${MIN_PORT} and ${MAX_PORT}."
-C[192]="端口必须在 ${MIN_PORT} 到 ${MAX_PORT} 之间。"
+E[191]="Port %d/%d: Listening port for %s (press Enter for %s):"
+C[191]="端口 %d/%d：请输入 %s 的监听端口（回车使用 %s）："
+E[192]="Port must be between %s and %s."
+C[192]="端口必须在 %s 到 %s 之间。"
 
 # 自定义字体彩色，read 函数
 warning() { echo -e "\033[31m\033[01m$*\033[0m"; }  # 红色
@@ -3751,15 +3751,17 @@ node_port_available() {
 }
 
 read_node_port() {
-  local PROTO=$1 DEFAULT_PORT=$2 PORT attempt
-  if ! valid_node_port "$DEFAULT_PORT" || [ "$DEFAULT_PORT" = "${PORT_NGINX%;}" ] || ! node_port_available "$DEFAULT_PORT"; then
-    DEFAULT_PORT=$(find_free_port) || return 1
+  local protocol=$1 default_port=$2 position=$3 count=$4 PORT attempt prompt range_error
+  if ! valid_node_port "$default_port" || [ "$default_port" = "${PORT_NGINX%;}" ] || ! node_port_available "$default_port"; then
+    default_port=$(find_free_port) || return 1
   fi
+  printf -v prompt "$(text 191)" "$position" "$count" "$protocol" "$default_port"
+  printf -v range_error "$(text 192)" "$MIN_PORT" "$MAX_PORT"
   for ((attempt=0; attempt<5; attempt++)); do
-    reading " ${TOTAL_STEPS:+(${STEP_NUM}/${TOTAL_STEPS}) }$(text 191) " PORT || return 1
-    PORT=${PORT:-$DEFAULT_PORT}
+    reading " $prompt " PORT || return 1
+    PORT=${PORT:-$default_port}
     if ! valid_node_port "$PORT"; then
-      warning " $(text 192) " >&2
+      warning " $range_error " >&2
     elif [ "$PORT" = "${PORT_NGINX%;}" ] || ! node_port_available "$PORT"; then
       warning " $(text 166) " >&2
     else
@@ -3786,7 +3788,8 @@ assign_install_node_ports() {
     index=$(( $(asc "${INSTALL_PROTOCOLS[i]}") - 98 ))
     PORT=$((start + i))
     if [ "$prompt" = true ]; then
-      PORT=$(read_node_port "${PROTOCOL_LIST[index]}" "$PORT") || error '未取得有效的监听端口，安装已取消。'
+      PORT=$(read_node_port "${PROTOCOL_LIST[index]}" "$PORT" "$((i + 1))" "${#INSTALL_PROTOCOLS[@]}") ||
+        error '未取得有效的监听端口，安装已取消。'
     elif [ "$PORT" = "${PORT_NGINX%;}" ] || ! node_port_available "$PORT"; then
       error "端口 $PORT 已被占用或预留；请使用 --START_PORT 指定空闲端口。"
     fi
@@ -4939,8 +4942,8 @@ install_sing-box() {
   fi
   [ ! -d ${WORK_DIR}/logs ] && mkdir -p ${WORK_DIR}/logs
   [ ! -d ${TEMP_DIR} ] && mkdir -p $TEMP_DIR
+  hint "\n $(text 2) "
   ssl_certificate $TLS_SERVER_DEFAULT
-  hint "\n $(text 2) " && wait
   sing-box_json
   echo "${L^^}" > ${WORK_DIR}/language
   "$TEMP_DIR/sing-box" check -C "$WORK_DIR/conf" >/dev/null 2>&1 || error '生成的服务配置校验失败；未启动服务。'
@@ -5860,10 +5863,12 @@ change_protocols() {
 
   # 在修改配置或跳跃规则前收集全部新增端口，旧节点即便已停止也保留其端口。
   mapfile -t PLANNED_NODE_PORTS < <(awk 'NF {print $1}' <<< "$EXISTED_PORTS")
-  local new_proto new_port
+  local new_proto new_port position
   local -a ADD_PORTS=()
   for new_proto in "${ADD_PROTOCOLS[@]}"; do
-    new_port=$(read_node_port "$new_proto" "$((START_PORT_DEFAULT + ${#ADD_PORTS[@]}))") ||
+    position=${#ADD_PORTS[@]}
+    new_port=$(read_node_port "$new_proto" "$((START_PORT_DEFAULT + position))" \
+      "$((position + 1))" "${#ADD_PROTOCOLS[@]}") ||
       error '未取得有效的监听端口，取消新增节点。'
     ADD_PORTS+=("$new_port")
     PLANNED_NODE_PORTS+=("$new_port")

@@ -71,6 +71,8 @@ if [ "${1-}" = "--ports" ]; then
   done
   # Exercise an invalid number, an occupied port and an in-process duplicate.
   ss() { command ss "$@"; printf 'tcp LISTEN 0 1 127.0.0.1:59998 0.0.0.0:*\n'; }
+  # Capture the displayed prompt when running with redirected input instead of a terminal.
+  reading() { printf '%s\n' "$1" >&2; read -r "$2"; }
   PROMPT_NODE_PORTS=true
   START_PORT_DEFAULT=$REALITY_PORT
   unset START_PORT
@@ -91,6 +93,12 @@ set +e
 RESULT=$?
 set -e
 [ "$RESULT" = 0 ] || { printf 'FAIL: fresh config generation (private log suppressed)\n'; exit 1; }
+if [ "${1-}" = "--ports" ]; then
+  grep -Fq "端口 1/2：请输入 XTLS + reality 的监听端口（回车使用 $REALITY_PORT）" "$TEST_DIR/install.log"
+  grep -Fq "端口 2/2：请输入 hysteria2 的监听端口（回车使用 $((REALITY_PORT + 1))）" "$TEST_DIR/install.log"
+  grep -Fq "端口必须在 $MIN_PORT 到 $MAX_PORT 之间" "$TEST_DIR/install.log"
+  grep -Fq '正在生成 sing-box 配置和本地 TLS 证书' "$TEST_DIR/install.log"
+fi
 /etc/sing-box/sing-box check -C "$WORK_DIR/conf" >/dev/null 2>&1
 [ "$(find "$WORK_DIR/conf" -name '*_inbounds.json' | wc -l)" -eq 2 ]
 ! grep -Rqs '"warp-ep"' "$WORK_DIR/conf"
@@ -119,6 +127,7 @@ if [ "${1-}" = "--ports" ]; then
   RESULT=$?
   set -e
   [ "$RESULT" = 0 ] || { echo 'FAIL: adding a protocol with a custom port'; exit 1; }
+  grep -Fq '端口 1/1：请输入 tuic 的监听端口（回车使用 ' "$TEST_DIR/change.log"
   /etc/sing-box/sing-box check -C "$WORK_DIR/conf" >/dev/null 2>&1
   "$WORK_DIR/jq" -e --argjson reality "$REALITY_PORT" --argjson hy2 "$HY2_PORT" --argjson tuic "$TUIC_PORT" '
     any(.outbounds[]; .type == "vless" and .server_port == $reality) and
